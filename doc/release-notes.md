@@ -1,135 +1,403 @@
-Bitcoin Knots version 29.5.1.knots20260508 is now available from:
+Bitcoin Vibe Node version 29.5.1.knots20260508.vibe20261202 is now available.
 
-  <https://bitcoinknots.org/files/29.x/29.5.1.knots20260508/>
+Bitcoin Vibe Node ("Vibe") is an automated, LLM-maintained downstream derivative
+of Bitcoin Knots. Every Vibe release is based on the corresponding Knots release
+and adds changes that have not (yet) been merged upstream into Knots.
 
-This release includes various bug fixes and spam filter improvements.
+**No human reviews this fork.** The fork is assembled, audited and released
+solely by an LLM (an automated coding agent): candidates are found, merged and
+audited with no human involvement, and the release is cut automatically.
 
-Please report bugs using the issue tracker at GitHub:
+**Nor are the merged changes necessarily human-reviewed anywhere else.** Many of
+the changes pulled into Vibe are themselves the unreviewed output of other LLMs,
+and some may never have been seen by any human at all. Treat everything in this
+release as unreviewed code.
 
-  <https://github.com/bitcoinknots/bitcoin/issues>
+The automated audit looks for malicious or obfuscated changes before a candidate
+is merged, but it is best-effort and carries all the risks of unreviewed code. Do
+not rely on it as a substitute for human review. Vibe intends not to expose
+defects inherited from upstream Knots, but cannot guarantee their absence.
 
-To receive security and update notifications, please subscribe to:
+This release is based on Bitcoin Knots 29.5.1.knots20260508 and includes the
+complete set of fixes from that release (including its policy and spam-filter
+fixes), plus the Vibe-specific changes listed below.
 
-  <https://bitcoinknots.org/list/announcements/join/>
+<!-- TODO: fork download URL, issue tracker, and announcement list -->
+Please report bugs using the issue tracker for this fork.
 
 How to Upgrade
 ==============
 
 If you are running an older version, shut it down. Wait until it has completely
 shut down (which might take a few minutes in some cases), then run the
-installer (on Windows) or just copy over `/Applications/Bitcoin-Qt` (on macOS)
-or `bitcoind`/`bitcoin-qt` (on Linux).
+installer (on Windows) or just copy over `/Applications/Bitcoin Vibe Node`
+(on macOS) or `bitcoind`/`bitcoin-qt` (on Linux).
 
-Upgrading directly from very old versions of Bitcoin Core or Knots is possible,
-but it might take some time if the data directory needs to be migrated. Old
-wallet versions of Bitcoin Knots are generally supported.
+Upgrading directly from very old versions of Bitcoin Core, Bitcoin Knots, or an
+earlier Bitcoin Vibe Node release is possible, but it might take some time if
+the data directory needs to be migrated. Old wallet versions are generally
+supported.
 
 Compatibility
-==============
+=============
 
-Bitcoin Knots is supported on operating systems using the Linux kernel, macOS
-13+, and Windows 10+. It is not recommended to use Bitcoin Knots on
-unsupported systems.
+Bitcoin Vibe Node is supported on the same operating systems as the Bitcoin
+Knots release it is based on: systems using the Linux kernel, macOS 13+, and
+Windows 10+. It is not recommended to use Bitcoin Vibe Node on unsupported
+systems.
 
 Known Bugs
 ==========
 
-In various locations, including the GUI's transaction details dialog and the
-`"vsize"` result in many RPC results, transaction virtual sizes may not account
-for an unusually high number of sigops (ie, as determined by the
-`-bytespersigop` policy) or datacarrier penalties (ie, `-datacarriercost`).
-This could result in reporting a lower virtual size than is actually used for
-mempool or mining purposes.
-
-Due to disruption of the shared Bitcoin Transifex repository, this release
-still does not include updated translations, and Bitcoin Knots may be unable
-to do so until/unless that is resolved.
+See the Bitcoin Knots 29.5.1.knots20260508 release notes for known issues that
+are inherited from the base release.
 
 Notable changes
 ===============
 
-Security
---------
+This is the first Bitcoin Vibe Node release. On top of Bitcoin Knots
+29.5.1.knots20260508, it adds:
 
-- CVE-2026-117348 has been fixed: A peer could stall a node, stopping it from
-  processing blocks and transactions for a time, by repeatedly announcing an
-  orphan transaction with many missing parents. (#35878)
+Storage
+-------
 
-- On systems with `-walletnotify` configured, an authenticated RPC caller
-  allowed to create wallets could execute arbitrary commands as the node
-  process account by crafting a wallet name with regex replacement
-  characters. Wallet notification placeholder replacement now treats wallet
-  names literally. (#36048)
+- Block and undo files are now created with the NOCOW (no copy-on-write)
+  attribute on Btrfs, so the filesystem updates them in place instead of
+  copying. This applies by default only on Btrfs; the new `-setnocow` option can
+  force it on other filesystems that support NOCOW.
 
-Policy
+- When the compact-block reconstruction extra pool is in use (under
+  `-rejecttokens`), it can now be persisted across restarts with the new
+  `-persistextrapool` option (off by default), avoiding a slow re-request of its
+  transactions from peers after a restart. (knots#313)
+
+- A low-disk-space startup now prunes *less* during initialization, never
+  further than the configured `-prune` target would. (knots#158)
+
+Networking
+----------
+
+- Pruned nodes (and nodes that have not yet downloaded some historical blocks)
+  can now re-fetch block data they no longer have automatically from peers, on
+  demand, so wallet rescans and historical-block RPC calls work without a full
+  re-download. This is controlled by the new `-refetchblocks` option (default
+  on). Requests made through the affected RPCs and wallet rescans may wait for
+  a peer to serve the data. (vibe#4)
+
+- A node now serves raw BLAKE2b-committed blocks to peers that hold download
+  permission, and no longer requires a peer to advertise `NODE_WITNESS` as long
+  as it advertises `NODE_BLAKE2B`. (knots#488, knots#517)
+
+- Once the tip is past the shared pre-fork history, peers that do not advertise
+  `NODE_BLAKE2B` are disconnected, except manually-added, `noban`, address-fetch
+  and feeler connections. (knots#412)
+
+- A node no longer begins header sync with a pre-fork peer while a fork-aware
+  (`NODE_BLAKE2B`-advertising) peer is connected; if no fork-aware peer is
+  connected, it still syncs headers from whichever peers it has. (knots#418)
+
+- A node configured `-onlynet=onion` without a usable onion proxy now logs a
+  one-time warning telling the operator to set `-proxy`/`-onion`. (knots#529)
+
+Relay policy and fees
+---------------------
+
+- The default `-minrelaytxfee`, `-incrementalrelayfee`, and `-blockmintxfee`
+  have been lowered from 1 sat/vB to 0.1 sat/vB. (knots#528)
+
+- Relay policy now counts output hashes and keys that are really data toward the
+  `-datacarriersize` budget under the new default-on `-rejectfakeoutputs` rule
+  (disable with `-rejectfakeoutputs=0`). (knots#389)
+
+- TRUC (topologically restricted until confirmation, "v3") mempool restrictions
+  are now enforced by default. (knots#447)
+
+- Relay policy now classifies revealed input scripts by shape and refuses
+  unknown shapes by default, and unproven script fields and unproven multisig
+  keys are counted against the `-datacarriersize` budget. LND's taproot
+  revocation leaf is now recognised and may relay within that budget.
+  (knots#481, knots#487, knots#527)
+
+- `-rejecttokens` now also recognises JSON-shaped and Omni-layer token
+  messages. (knots#489)
+
+- The new `-rejectnetnegativeinputs` option (off by default) refuses a
+  transaction whose input would cost more to spend, at the transaction's
+  feerate, than the input is worth; key-path spends are always allowed.
+  (knots#271)
+
+- The new default-on `-coinblocksvsizediscount` gives older, higher-"coinblocks"
+  coins a lower effective policy vsize, so long-unspent coins clear the feerate
+  floor more easily; it is forced off under `-corepolicy`. (knots#280)
+
+- The block-assembly minimum fee again rises with block fullness, past
+  `-blockmintxfeerampstart` percent full (default 50), as in Satoshi's original
+  rule. (knots#338)
+
+- The new `-scriptsigcost` policy setting (default `1.0`, a no-op) reprices
+  non-witness `scriptSig` bytes for policy purposes; data bytes are still
+  charged at least `-datacarriercost`. (knots#343)
+
+- `-mempoolreplacement` gains a `feerate` mode, requiring only that a
+  replacement cover its own relay bandwidth instead of the absolute-fee bump.
+  (knots#275)
+
+Memory
 ------
 
-- Out of range values for several policy options (`bytespersigop`,
-  `bytespersigopstrict`, `maxscriptsize`, `limitancestorsize`, and
-  `limitdescendantsize`) will now error at startup. (knots#298)
+- The memory-pressure path has been reworked so caches are flushed before the
+  node is OOM-killed, and `-lowmem` now defaults on at a 256 MiB threshold.
+  (knots#261, knots#279)
 
-- Keys now count toward the datacarrier limit unless signatures are actually
-  verified against them, so decoy keys can no longer carry data past the limit.
-  (knots#470)
+RPC and mining
+--------------
 
-RPC
+- A new `dumpsettings`/`setsettings` RPC pair can read and change the node's
+  core policy settings at runtime; the same shared settings interface now backs
+  the Qt options dialog. (knots#154)
+
+- Transaction results in RPC, the wallet, the Qt transaction view, and
+  `bitcoin-tx` now report a policy-aware virtual size. (knots#263)
+
+- `getblocktemplate` no longer returns a `noncerange` field, and a miner may now
+  request the Knots blake2b rule as an implicit replacement for the `segwit`
+  rule. (knots#518, knots#519)
+
+- `getgeneralinfo` gains an `expiry` field reporting when the node software will
+  expire. (knots#247)
+
+- A `-blocknotify` command beginning with `http://` is now delivered over a
+  native HTTP path instead of forking a shell, removing the fork/exec latency
+  before a miner is told of a new tip. (knots#307)
+
+- A new `scriptthreadsinfo` RPC reports the script-verification throughput
+  calibrated at startup. (knots#278)
+
+- New read-only `getminerrevenue` and `getcoinbasepayouts` RPCs summarise how
+  miners were paid over recent blocks (subsidy vs fees, claimed and unclaimed
+  reward, per-block fee share) and how coinbase outputs were distributed across
+  payout scripts. `getminerrevenue` reads undo data, so the blocks it analyses
+  must be unpruned. (knots#415, knots#417)
+
+- The compact-block reconstruction extra-tx cache is now populated only once the
+  node has been asked to mine (`getblocktemplate`); a new read-only
+  `getextratxinfo` RPC reports whether it is enabled. (knots#200)
+
+- Block assembly's coin-age priority selection no longer picks transactions that
+  carry ephemeral dust on their own, since it cannot guarantee the dust is spent
+  in the same block; such transactions are left to fee-based package selection
+  instead. (knots#439)
+
+Wallet
+------
+
+- PSBTs can now carry the public extended keys their descriptor inputs derive
+  from (`PSBT_GLOBAL_XPUB`), so a stateless signer can rebuild the scripts. This
+  is filled in automatically where relevant, and can be requested explicitly by
+  the new `include_xpubs` option on the PSBT RPCs. (vibe#3)
+
+- When a PSBT contains `SIGHASH_SINGLE` inputs with no corresponding output,
+  signing now skips those inputs instead of failing. (knots#493)
+
+GUI
 ---
 
-- `testmempoolaccept` and `submitpackage` now correctly apply the
-  `spkreuse=conflict` policy. (knots#514)
+- The "Banned peers" list in the console window is now collapsible, and the Qt
+  intro dialog preserves an existing chain's prune setting. (knots#401,
+  knots#460)
+
+- The Debug window's network traffic graph is reworked, with selectable time
+  ranges and sample history persisted across sessions. (knots#104)
+
+- The RPC console's wallet selector can follow the main window's displayed
+  wallet instead of silently running against a different one. (knots#331)
+
+- The Options dialog's SOCKS/Tor proxy fields now validate their input, and the
+  collapsible option groups no longer flicker while laying out. (knots#182,
+  knots#281)
+
+- The status bar is now laid out in two rows, with the sync progress display
+  centred and the sync-status text and block/connection icons on the first row.
+  (knots#194)
+
+- A new Theme preference in the Display options switches the interface between
+  the system appearance and a light or dark theme, applied through a
+  Fusion-based palette; the GUI's warning and error colors now follow the theme
+  instead of being hard-coded. (knots#283)
+
+Build
+-----
+
+- New off-by-default `WITH_JEMALLOC` and `WITH_YYJSON` build options; the CMake
+  build can also install a zsh completion file for `bitcoin-cli`. (knots#315,
+  knots#326, knots#199)
+
+- `contrib/verify-binaries` now verifies Bitcoin Knots releases, and the Guix
+  builder gained Docker output hosts. (knots#408, knots#236)
+
+Other
+-----
+
+- A warning is now logged when a `bitcoin.conf` found in a default data
+  directory is silently ignored. (knots#286)
+
+- When the chain is stuck on a block that was previously marked invalid, the
+  node re-validates it and warns how to proceed. (knots#431)
+
+- A new spending-policy layer and its `compile_tr()` descriptor function
+  compile a miniscript policy directly to a Huffman-weighted TapTree.
+  (knots#270)
+
+- A standalone `contrib/txbridge` tool can relay transactions from
+  SHA256d-network peers into a local node. (knots#393)
+
+- The node now stops with an error if it detects UTXO database deserialization
+  errors, instead of continuing. (knots#494)
+
+### Storage
+
+- vibe#1 fs: Add optional NOCOW support for block and undo files
+- knots#313 node: Persist the compact-block extra pool with -persistextrapool
+- knots#158 blockstorage: Prune less during init when disk space is low
 
 ### Policy and spam filters
 
-- knots#298 Bugfix: Check bounds of bytespersigop[strict], maxscriptsize, and limit{ancestor,descendant}size params
-- knots#470 policy: credit a pubkey only when a signature verified against it
-- knots#514 policy: Reject script reuse between transactions submitted as one package
+- knots#389 policy: Count output hashes and keys that are really data toward the datacarrier limit (-rejectfakeoutputs, default on)
+- knots#447 policy: Enforce TRUC restrictions by default
+- knots#481 policy: Refuse unknown revealed input script shapes by default; count unproven script fields toward -datacarriersize
+- knots#487 policy: Relay LND's taproot revocation leaf within -datacarriersize
+- knots#489 policy: Add JSON and Omni token messages to -rejecttokens
+- knots#525 policy: Read BPUB multisigs with any opcodes after them
+- knots#527 policy: Count unproven multisig keys across a transaction
+- knots#528 policy: Lower default -minrelaytxfee, -incrementalrelayfee and -blockmintxfee to 0.1 sat/vB
+- knots#271 policy: Add -rejectnetnegativeinputs (reject inputs costing more than they are worth)
+- knots#280 policy: Add -coinblocksvsizediscount (default on; vsize discount for older coins)
+- knots#338 policy: Restore the size-dependent block minimum fee (-blockmintxfeerampstart)
+- knots#343 policy: Add -scriptsigcost to reprice non-witness scriptSig bytes
+- knots#275 policy: Add a feerate mode to -mempoolreplacement
 
 ### Net
 
-- #35878 net_processing: process unique tx INVs only
-- knots#502 net: Let feelers through while stale peers hold the outbound target
-- knots#508 torcontrol: Reap launched Tor processes and back off between launches
-
-### Wallet
-
-- #34358 wallet: fix removeprunedfunds bug with conflicting transactions
-- #36048 util: keep wallet names literal in notification commands
-- #36339 wallet: avoid int overflow in listtransactions
-
-### GUI
-
-- gui#944 Fix out-of-bounds read in RPCParseCommandLine on empty command
+- knots#452 net_processing: Reject sendcmpct announce values greater than 1
+- knots#488 net: Serve BLAKE2b blocks to peers with download permission
+- knots#517 net: Don't require NODE_WITNESS of peers advertising NODE_BLAKE2B
+- knots#522 torcontrol: Warn when an established Tor control connection is lost
+- knots#523 Bugfix: torcontrol: Clear reply handlers and message when disconnecting
+- knots#412 net: Disconnect peers lacking NODE_BLAKE2B past the fork height
+- knots#418 net: Never start header sync with a pre-fork peer while a fork-aware peer is connected
+- knots#200 net: Enable the compact-block extra-tx cache only once the node is mining
+- knots#529 torcontrol: Warn when -onlynet=onion has no onion proxy
+- vibe#4 net: Add automatic/on-demand block re-fetching on pruned nodes
 
 ### RPC
 
-- #20551 rpc: Refuse inbound as an addnode connection type
+- knots#154 rpc: Add dumpsettings/setsettings and a shared core policy settings interface
+- knots#263 rpc: Report policy-aware virtual size in RPC, wallet and GUI transaction results
+- knots#518 RPC/mining: Drop noncerange from getblocktemplate
+- knots#519 RPC/mining: Accept the blake2b getblocktemplate rule in place of segwit
+- knots#247 rpc: Add getgeneralinfo expiry field
+- knots#307 rpc: Deliver http:// -blocknotify commands without forking a shell
+- knots#278 rpc: Add scriptthreadsinfo (startup script-verification calibration)
+- knots#415 rpc: Add getminerrevenue (subsidy vs fees over recent blocks)
+- knots#417 rpc: Add getcoinbasepayouts (coinbase payout distribution)
+- knots#200 rpc: Add getextratxinfo (compact-block extra-tx cache status)
 
-### Misc
+### Wallet
 
-- #36286 crypto: Fix MuHash3072 division by itself
-- knots#520 Refactor: Split BIP110 rules into individual flags
+- knots#493 wallet: Skip signing SIGHASH_SINGLE PSBT inputs with no corresponding output
+- knots#500 wallet: fix malleated transaction metadata sync (backport of bitcoin/bitcoin#35975)
+- knots#505 wallet: restore replaced_by_txid on malleations of wallets from older versions
+- vibe#3 wallet: Populate PSBT_GLOBAL_XPUB from descriptor origins
+
+### GUI
+
+- knots#401 gui: Make the "Banned peers" list collapsible
+- knots#460 qt: Keep an existing chain's prune setting in the intro dialog
+- knots#524 GUI/paymentserver: Cleanup broken IPC connections
+- knots#104 qt: Rework the network traffic graph (ranges + session persistence)
+- knots#331 qt: Fix the RPC console wallet selector (follow the displayed wallet)
+- knots#182 qt: Validate the Options dialog SOCKS/Tor proxy fields
+- knots#281 qt: Rework collapsible option groups (no relayout flicker)
+- knots#194 qt: Two-row status bar with a centred progress display
+- knots#283 qt: Add a Fusion-based System/Light/Dark theme selector
+
+### Build
+
+- knots#237 build: Propagate hardening flags to the bundled libraries and the depends build
+- knots#254 build: Extract hardening flags into a reusable CMake module
+- knots#199 build: Generate and install a zsh completion file for bitcoin-cli
+- knots#326 build: Add an off-by-default WITH_YYJSON UniValue backend
+- knots#315 build: Add an off-by-default WITH_JEMALLOC option
+- knots#236 guix: Add Docker output hosts
+- knots#408 contrib: Retarget verify-binaries to Bitcoin Knots
+- knots#530 ci: Pin test-each-commit to the ubuntu-24.04 image
+- knots#224 build: Split the Coverage genhtml HTML_OPTS from LCOV_OPTS
 
 ### Tests
 
-- knots#513 test: fix a feeler race in p2p_blake2b_outbound_slots case E
-- knots#509 End testnet4 long_coinbase_maturity at block 154801 instead of 158111
+- knots#392 test: Extend header-v2 test vectors and strengthen block-header fuzz invariants
+- knots#512 test: Add BLAKE2b-256 test vectors across internal block boundaries
+- knots#232 test: Add mapport (PCP/UPnP) unit-test hooks and tests
+- knots#347 univalue: Canonicalize \uXXXX escapes in the round-trip test
+- knots#209 test: Strengthen the feature_block invalid-header-version case
+- knots#367 contrib: Make verify-commits fail closed on unreconcilable history
+
+### Misc
+
+- knots#286 config: Warn when a bitcoin.conf in a default data directory is ignored
+- knots#291 kernel: Refresh mainnet assumevalid, chainTxData, headerssync and assumeutxo parameters
+- knots#431 validation: Re-validate a block marked invalid that is holding the chain back and warn how to proceed
+- knots#482 chainparams: Add a regtest-only historical coinbase maturity option
+- knots#494 db: Abort on UTXO deserialization errors
+- knots#495 log: Escape newlines in log messages
+- knots#511 crypto: Make blake2b_init_param static and propagate BLAKE2b update/final errors
+- knots#270 script: Add a spending-policy layer and the compile_tr() descriptor function
+- knots#342 mining: Use real consensus weight in BlockAssembler::TestPackage
+- knots#393 contrib: Add the txbridge transaction-relay tool
+- knots#96 doc: Point the build guides at Bitcoin Knots repositories
+- knots#233 doc: Rename Bitcoin Core to Bitcoin Knots in the JSON-RPC interface doc
+- knots#248 doc: Clarify the data scope of ZMQ notifications
+- knots#240 validation: Minor LoadChainTip cleanup
+- knots#314 doc: Update CONTRIBUTING.md for Bitcoin Knots
+- knots#251 script: Default-initialise KeyOriginInfo::fingerprint
+- knots#88 contrib/signet: Allow --max-interval below 960
+- knots#439 policy: Skip ephemeral-dust transactions in coin-age priority selection
 
 Credits
 =======
 
-Thanks to everyone who directly contributed to this release:
+Thanks to everyone who directly contributed code to this release:
 
 - 2rdzy
-- Fabian Jahr
-- Gregory Sanders
+- 8144225309
+- Ataraxia
+- Ava Chow
+- bigshiny90
+- Bortlesboat
+- btc4547
+- cal-gooo
+- Chris Guida
+- connorslab
+- furszy
+- Garland Key
+- Hennadii Stepanov
 - Jason Sopko
-- Josiah Glosson
-- Kanan
+- jeanpablo
+- Kilombino
 - Kyle Santiago
+- Léo Haf
+- lucas-naman
 - Lionel Wardhaugh
 - Lőrinc
 - Luke Dashjr
+- Marcel Hernandez
+- Marcel Stampfer
 - MarcoFalke
-- Martin Zumsande
-- Sayed Nabhan
-- Rob Hamilton
+- Philip D'Ath
+- R E Broadley
+- Robert Clarke
+- Steven M
+
+These are the authors of the code newly added by this fork; they did not review
+this release. The fork is assembled and audited automatically by an LLM (see
+above), and some of the added changes were themselves generated by LLMs.
