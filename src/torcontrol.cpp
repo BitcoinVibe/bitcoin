@@ -454,6 +454,7 @@ void TorController::get_socks_cb(TorControlConnection& _conn, const TorControlRe
     LogDebug(BCLog::TOR, "Configuring onion proxy for %s\n", resolved.ToStringAddrPort());
     Proxy addrOnion = Proxy(resolved, true);
     SetProxy(NET_ONION, addrOnion);
+    m_onion_proxy = resolved;
 
     const auto onlynets = gArgs.GetArgs("-onlynet");
 
@@ -528,6 +529,7 @@ void TorController::auth_cb(TorControlConnection& _conn, const TorControlReply& 
     if (reply.code == 250) {
         LogDebug(BCLog::TOR, "Authentication successful\n");
         reconnect_timeout = RECONNECT_TIMEOUT_START;
+        m_authenticated = true;
 
 #ifdef ENABLE_TOR_SUBPROCESS
         if (m_process) {
@@ -790,6 +792,16 @@ void TorController::disconnected_cb(TorControlConnection& _conn)
     if (service.IsValid())
         RemoveLocal(service);
     service = CService();
+
+    if (m_authenticated) {
+        // Only an established connection going away is worth a warning: nodes
+        // that never had a Tor to talk to keep retrying quietly as before.
+        m_authenticated = false;
+        // The onion proxy is left configured, but if it came from this Tor its
+        // SOCKS port is most likely gone too, so say outbound onion peers are affected.
+        const std::string outbound{m_onion_proxy.IsValid() ? strprintf(" and outbound onion connections via %s may fail", m_onion_proxy.ToStringAddrPort()) : ""};
+        LogWarning("tor: Lost connection to Tor control port %s; until it reconnects, the onion service is not advertised%s", m_current_tor_control_center, outbound);
+    }
 
 #ifdef ENABLE_TOR_SUBPROCESS
     if (m_try_exec && !m_execute.empty()) {

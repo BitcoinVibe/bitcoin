@@ -136,6 +136,10 @@ private:
     std::string private_key;
     std::string service_id;
     bool m_try_exec{true};
+    //! Whether the current control connection has authenticated (used to warn once when it is lost)
+    bool m_authenticated{false};
+    //! Onion proxy we configured from Tor's SOCKS listener, if any (outbound onion connections go through it)
+    CService m_onion_proxy;
     bool reconnect;
     struct event *reconnect_ev = nullptr;
     float reconnect_timeout;
