@@ -728,6 +728,8 @@ std::vector<size_t> DataOutputBytes(const CTransaction& tx, const CCoinsViewCach
     std::vector<bool> data(n, false);
     std::vector<bool> covered(n, false);
     std::map<CAmount, std::set<std::vector<unsigned char>>> run_programs;
+    std::vector<bool> small(n, false);
+    std::set<std::vector<unsigned char>> small_programs;
     unsigned int curve_checks{0};
 
     for (size_t i{0}; i < n; ++i) {
@@ -759,6 +761,10 @@ std::vector<size_t> DataOutputBytes(const CTransaction& tx, const CCoinsViewCach
             in_run[i] = true;
             run_programs[txout.nValue].insert(program);
         }
+        if ((types[i] == TxoutType::WITNESS_V0_SCRIPTHASH || types[i] == TxoutType::SCRIPTHASH) && txout.nValue <= DATA_OUTPUT_SMALL_MAX_VALUE) {
+            small[i] = true;
+            small_programs.insert(program);
+        }
     }
 
     // A payload is spread over several outputs, and its other chunks may be
@@ -772,18 +778,33 @@ std::vector<size_t> DataOutputBytes(const CTransaction& tx, const CCoinsViewCach
     // share one amount, so the run stops below 354. Taproot is left to the
     // curve check, since a run of small taproot outputs is ordinals postage,
     // not a payload. Whitened chunks at distinct values, above
-    // DATA_OUTPUT_RUN_MAX_VALUE or in 20-byte outputs are not caught, since
-    // only their layout would mark them as data.
+    // DATA_OUTPUT_RUN_MAX_VALUE or in 20-byte outputs are not caught by it,
+    // since only their layout would mark them as data.
+    //
+    // Whatever the values, DATA_OUTPUT_SMALL_RUN or more distinct P2WSH or
+    // P2SH scripts paid at most DATA_OUTPUT_SMALL_MAX_VALUE each are data, so
+    // stepping each output's value by a sat does not help. That is a BPUB
+    // funding: hundreds of small outputs whose scripts the spend reveals as
+    // multisig keys carrying a file, through P2WSH or P2SH-P2WSH alike.
+    // Lightning gets there only with more than 100 HTLCs that small open on
+    // one channel: two nodes at the defaults of LDK (50 HTLCs accepted from
+    // the peer), CLN or Eclair (30) put at most 104 P2WSH outputs on a
+    // commitment, counting anchors, to_local and to_remote. LND accepts 483
+    // from its peer by default, the most BOLT 2 allows, so a channel with
+    // LND can. A funding split into transactions of fewer outputs, or
+    // paying each output more than DATA_OUTPUT_SMALL_MAX_VALUE, is not
+    // caught.
     std::set<std::pair<TxoutType, CAmount>> data_groups;
     for (size_t i{0}; i < n; ++i) {
         if (data[i]) data_groups.emplace(types[i], tx.vout[i].nValue);
     }
+    const bool small_run{small_programs.size() >= DATA_OUTPUT_SMALL_RUN};
     std::vector<size_t> ret(n, 0);
     for (size_t i{0}; i < n; ++i) {
         if (!program_size[i] || spent[i]) continue;
         const bool sibling{data_groups.count({types[i], tx.vout[i].nValue}) > 0};
         const bool dust_run{in_run[i] && run_programs[tx.vout[i].nValue].size() >= DATA_OUTPUT_DUST_RUN};
-        if (data[i] || sibling || dust_run) {
+        if (data[i] || sibling || dust_run || (small[i] && small_run)) {
             ret[i] = program_size[i] + /* script length */ 1 + /* amount */ 8;
         }
     }
@@ -854,15 +875,16 @@ std::pair<size_t, size_t> DatacarrierBytes(const CTransaction& tx, const CCoinsV
     return ret;
 }
 
-int32_t CalculateExtraTxWeight(const CTransaction& tx, const CCoinsViewCache& view, const unsigned int weight_per_data_byte, const std::vector<size_t>& data_outputs)
+template <typename SpentScript>
+static int32_t ExtraTxWeight(const CTransaction& tx, SpentScript spent_script, const unsigned int weight_per_data_byte, const std::vector<size_t>& data_outputs)
 {
     int64_t mod_weight{0};
 
     // Add in any extra weight for data bytes
     if (weight_per_data_byte > 1) {
-        for (const CTxIn& txin : tx.vin) {
-            const CTxOut &utxo = view.AccessCoin(txin.prevout).out;
-            auto[script, consensus_weight_per_byte] = GetScriptForTransactionInput(utxo.scriptPubKey, txin);
+        for (size_t i{0}; i < tx.vin.size(); ++i) {
+            const CTxIn& txin{tx.vin[i]};
+            auto[script, consensus_weight_per_byte] = GetScriptForTransactionInput(spent_script(i), txin);
             if (weight_per_data_byte > consensus_weight_per_byte) {
                 const auto dcb = script.DatacarrierBytes(0, &txin.scriptWitness, FollowDeadBranches(txin));
                 mod_weight += int64_t(dcb.first + dcb.second) * (weight_per_data_byte - consensus_weight_per_byte);
@@ -873,12 +895,23 @@ int32_t CalculateExtraTxWeight(const CTransaction& tx, const CCoinsViewCache& vi
             for (size_t i{tx.vout.size()}; i; ) {
                 const CTxOut& txout = tx.vout[--i];
                 const auto dcb = txout.scriptPubKey.DatacarrierBytes(tx.vout.size() - i);
-                mod_weight += int64_t(std::max(dcb.first + dcb.second, data_outputs[i])) * (weight_per_data_byte - WITNESS_SCALE_FACTOR);
+                const size_t counted{data_outputs.empty() ? size_t{0} : data_outputs[i]};
+                mod_weight += int64_t(std::max(dcb.first + dcb.second, counted)) * (weight_per_data_byte - WITNESS_SCALE_FACTOR);
             }
         }
     }
 
     return int32_t(std::min(mod_weight, int64_t{std::numeric_limits<int32_t>::max()}));
+}
+
+int32_t CalculateExtraTxWeight(const CTransaction& tx, const CCoinsViewCache& view, const unsigned int weight_per_data_byte, const std::vector<size_t>& data_outputs)
+{
+    return ExtraTxWeight(tx, [&](size_t i) -> const CScript& { return view.AccessCoin(tx.vin[i].prevout).out.scriptPubKey; }, weight_per_data_byte, data_outputs);
+}
+
+int32_t CalculateExtraTxWeight(const CTransaction& tx, const std::vector<Coin>& prevouts, const unsigned int weight_per_data_byte, const std::vector<size_t>& data_outputs)
+{
+    return ExtraTxWeight(tx, [&](size_t i) -> const CScript& { return prevouts.at(i).out.scriptPubKey; }, weight_per_data_byte, data_outputs);
 }
 
 bool g_reject_bpub{DEFAULT_REJECT_BPUB};
