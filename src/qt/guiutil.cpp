@@ -43,6 +43,7 @@
 #include <QDialog>
 #include <QDoubleValidator>
 #include <QFileDialog>
+#include <QFile>
 #include <QFont>
 #include <QFontDatabase>
 #include <QFontMetrics>
@@ -68,8 +69,17 @@
 #include <QTextDocument> // for Qt::mightBeRichText
 #include <QThread>
 #include <QUrlQuery>
+#include <QWindow>
 #include <QtGlobal>
 
+#ifdef Q_OS_ANDROID
+#include <QFuture>
+#include <QJniEnvironment>
+#include <QJniObject>
+#include <QtCore/qcoreapplication_platform.h>
+#endif
+
+#include <algorithm>
 #include <cassert>
 #include <chrono>
 #include <cmath>
@@ -407,7 +417,13 @@ void LoadFont(const QString& file_name)
 
 QString getDefaultDataDirectory()
 {
+#ifdef Q_OS_ANDROID
+    // Android apps cannot write to a Unix home directory. Keep node and wallet
+    // files in private app storage, which needs no storage permission.
+    return QStandardPaths::writableLocation(QStandardPaths::AppDataLocation) + "/bitcoin";
+#else
     return PathToQString(GetDefaultDataDir());
+#endif
 }
 
 QString ExtractFirstSuffixFromFilter(const QString& filter)
@@ -562,6 +578,32 @@ bool openBitcoinConf()
 {
     fs::path pathConfig = gArgs.GetConfigFilePath();
 
+#ifdef Q_OS_ANDROID
+    const QString path = PathToQString(pathConfig);
+    QFile file(path);
+    if (!file.exists()) {
+        if (!file.open(QIODevice::WriteOnly | QIODevice::NewOnly)) return false;
+        if (!file.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner)) return false;
+        file.close();
+    }
+    // ACTION_EDIT grants the selected editor write access to this file's content
+    // URI. Run on Android's main thread so normal preferred-app selection works.
+    const int result = QNativeInterface::QAndroidApplication::runOnAndroidMainThread([path]() -> QVariant {
+        const auto context = QNativeInterface::QAndroidApplication::context();
+        const QJniObject filename = QJniObject::fromString(path);
+        const jint status = QJniObject::callStaticMethod<jint>("org/bitcoinknots/qt/vibe/ConfigEditor", "open", "(Landroid/content/Context;Ljava/lang/String;)I", context.object(), filename.object<jstring>());
+        QJniEnvironment env;
+        if (env->ExceptionCheck()) {
+            env->ExceptionClear();
+            return 2;
+        }
+        return status;
+    }).result().toInt();
+    if (result == 0) return true;
+    if (result != 1) return false;
+    QMessageBox::warning(QApplication::activeWindow(), QObject::tr("Edit configuration file"), QObject::tr("No compatible application is available to edit the configuration file. Install a text editor that supports editing files, then try again."));
+    return true;
+#else
     /* Create the file */
     std::ofstream configFile{pathConfig, std::ios_base::app};
 
@@ -580,6 +622,7 @@ bool openBitcoinConf()
 #endif
 
     return res;
+#endif // Q_OS_ANDROID
 }
 
 ToolTipToRichTextFilter::ToolTipToRichTextFilter(int _size_threshold, QObject *parent) :
@@ -813,7 +856,7 @@ bool SetStartOnSystemStartup(bool fAutoStart)
     }
     return true;
 }
-#elif defined(Q_OS_LINUX)
+#elif defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID)
 
 // Follow the Desktop Application Autostart Spec:
 // https://specifications.freedesktop.org/autostart-spec/autostart-spec-latest.html
@@ -1271,6 +1314,28 @@ void PopupMenu(QMenu* menu, const QPoint& point, QAction* at_action)
     // The qminimal plugin does not provide window system integration.
     if (QApplication::platformName() == "minimal") return;
     menu->popup(point, at_action);
+}
+
+void PopupMenuAboveWidget(QMenu* menu, QWidget* anchor)
+{
+    QWidget* window = anchor->window();
+    QRect bounds(window->mapToGlobal(QPoint()), window->size());
+    const QScreen* screen = window->windowHandle() ? window->windowHandle()->screen() : QGuiApplication::primaryScreen();
+    if (screen) bounds = bounds.intersected(screen->availableGeometry());
+    if (bounds.isEmpty()) return;
+
+    const QRect anchor_rect(anchor->mapToGlobal(QPoint()), anchor->size());
+    const auto position = [&](const QSize& size) {
+        return QPoint(std::clamp(anchor_rect.right() - size.width() + 1, bounds.left(), bounds.right() - size.width() + 1),
+                      std::clamp(anchor_rect.top() - size.height(), bounds.top(), bounds.bottom() - size.height() + 1));
+    };
+    const QSize size = menu->sizeHint().boundedTo(bounds.size());
+    PopupMenu(menu, position(size));
+    if (!menu->isVisible()) return;
+    // QMenu::popup() may choose a different screen position or restore its natural
+    // size. Constrain the actual top-level menu after Qt has laid out its actions.
+    menu->resize(menu->size().boundedTo(bounds.size()));
+    menu->move(position(menu->size()));
 }
 
 QDateTime StartOfDay(const QDate& date)

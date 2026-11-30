@@ -68,6 +68,11 @@
 #include <QWindow>
 #include <QStyleFactory>
 
+#ifdef Q_OS_ANDROID
+#include <qt/androidnetworkpolicy.h>
+#include <qt/androidwindowchrome.h>
+#endif
+
 // Declare meta types used for QMetaObject::invokeMethod
 Q_DECLARE_METATYPE(bool*)
 Q_DECLARE_METATYPE(CAmount)
@@ -302,6 +307,9 @@ BitcoinApplication::BitcoinApplication()
     setQuitOnLastWindowClosed(false);
     m_system_style_name = style()->objectName();
     m_system_palette = palette();
+#ifdef Q_OS_ANDROID
+    InstallAndroidWindowChrome(*this);
+#endif
 }
 
 void BitcoinApplication::setupPlatformStyle()
@@ -319,6 +327,9 @@ void BitcoinApplication::setupPlatformStyle()
 
 BitcoinApplication::~BitcoinApplication()
 {
+#ifdef Q_OS_ANDROID
+    m_network_policy.reset();
+#endif
     m_executor.reset();
 
     delete window;
@@ -451,8 +462,21 @@ void BitcoinApplication::requestInitialize()
     Q_EMIT requestedInitialize();
 }
 
+#ifdef Q_OS_ANDROID
+void BitcoinApplication::prepareNetworkPolicy()
+{
+    m_initial_network_active = gArgs.GetBoolArg("-networkactive", true);
+    m_network_policy = std::make_unique<AndroidNetworkPolicy>(node(), *optionsModel);
+    // Initialize offline until the first device-state callback is available.
+    gArgs.ForceSetArg("-networkactive", "0");
+}
+#endif
+
 void BitcoinApplication::requestShutdown()
 {
+#ifdef Q_OS_ANDROID
+    if (m_network_policy) m_network_policy->stop();
+#endif
     for (const auto w : QGuiApplication::topLevelWindows()) {
         w->hide();
     }
@@ -511,6 +535,12 @@ void BitcoinApplication::initializeResult(bool success, interfaces::BlockAndHead
 
         // Log this only after AppInitMain finishes, as then logging setup is guaranteed complete
         qInfo() << "Platform customization:" << platformStyle->getName();
+#ifdef Q_OS_ANDROID
+        gArgs.ForceSetArg("-networkactive", m_initial_network_active ? "1" : "0");
+        m_network_policy->start(m_initial_network_active);
+        connect(m_network_policy.get(), &AndroidNetworkPolicy::pauseReasonChanged, window, &BitcoinGUI::setNetworkPauseReason);
+        window->setNetworkPauseReason(m_network_policy->pauseReason());
+#endif
         clientModel = new ClientModel(node(), optionsModel, *platformStyle);
         window->setClientModel(clientModel, &tip_info);
 
@@ -633,7 +663,7 @@ int GuiMain(int argc, char* argv[])
     QCoreApplication::setAttribute(Qt::AA_EnableHighDpiScaling);
 #endif
 
-#if defined(QT_QPA_PLATFORM_ANDROID)
+#if defined(Q_OS_ANDROID)
     QApplication::setAttribute(Qt::AA_DontUseNativeMenuBar);
     QApplication::setAttribute(Qt::AA_DontCreateNativeWidgetSiblings);
     QApplication::setAttribute(Qt::AA_DontUseNativeDialogs);
@@ -807,6 +837,9 @@ int GuiMain(int argc, char* argv[])
 
     try
     {
+#ifdef Q_OS_ANDROID
+        app.prepareNetworkPolicy();
+#endif
         app.createWindow(networkStyle.data());
         // Perform base initialization before spinning up initialization/shutdown thread
         // This is acceptable because this function only contains steps that are quick to execute,
