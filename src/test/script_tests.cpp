@@ -12,6 +12,7 @@
 #include <core_io.h>
 #include <key.h>
 #include <policy/policy.h>
+#include <policy/scriptshape.h>
 #include <policy/settings.h>
 #include <rpc/util.h>
 #include <script/script.h>
@@ -2586,15 +2587,28 @@ BOOST_AUTO_TEST_CASE(script_DatacarrierBytes_tx_unproven_keys)
     const auto first = [](const CMutableTransaction& mtx, const CCoinsViewCache& coins) {
         return DatacarrierBytes(CTransaction{mtx}, coins, DataOutputBytes(CTransaction{mtx}, &coins)).first;
     };
+    // k481 prices each input's unproven script fields as datacarrier bytes, as a floor over the
+    // per-script count: an input is charged max(its script count, its shape's field budget). The
+    // field budget is fixed by the witness, not by the keys handed in, and in every shape below it
+    // exceeds the per-script count, so .first is that field budget plus the unproven-key term this
+    // test is about. field_floor sums the per-input field budget the floor contributes.
+    const auto field_floor = [](const auto& mtx, const CCoinsViewCache& coins) {
+        size_t floor{0};
+        for (const CTxIn& txin : mtx.vin) {
+            floor += scriptshape::FieldBudgetBytes(coins.AccessCoin(txin.prevout).out.scriptPubKey, txin);
+        }
+        return floor;
+    };
     CCoinsView dummy;
     BOOST_REQUIRE(g_reject_unproven_keys);
 
-    // A consolidation of ordinary multisig adds nothing, however many inputs it has
+    // A consolidation of ordinary multisig adds nothing of its own, however many inputs it has; the
+    // field budget is all .first carries.
     for (const auto& [k, n] : std::vector<std::pair<int, int>>{{2, 3}, {2, 2}, {1, 2}, {3, 5}, {11, 15}}) {
         CCoinsViewCache coins{&dummy};
         CMutableTransaction tx;
         AddMultisigInputs(tx, coins, k, n, 500);
-        BOOST_CHECK_EQUAL(first(tx, coins), 0U);
+        BOOST_CHECK_EQUAL(first(tx, coins), field_floor(tx, coins));
     }
 
     // Block 966,515, tx 9cb369b0cc44f250367f49be004f99e0710f839ce7e33c5cca8b5960a2c9d065: two inputs of a
@@ -2635,9 +2649,9 @@ BOOST_AUTO_TEST_CASE(script_DatacarrierBytes_tx_unproven_keys)
         CMutableTransaction tx;
         AddMultisigInputs(tx, coins, 1, 11, 326, kind);
         const size_t keys{326 * (10 - floor_keys)};
-        BOOST_CHECK_EQUAL(first(tx, coins), (keys - tx_keys) * 33);
+        BOOST_CHECK_EQUAL(first(tx, coins), (keys - tx_keys) * 33 + field_floor(tx, coins));
         g_reject_unproven_keys = false;
-        BOOST_CHECK_EQUAL(first(tx, coins), 0U);
+        BOOST_CHECK_EQUAL(first(tx, coins), field_floor(tx, coins));
         g_reject_unproven_keys = true;
     }
 
@@ -2647,7 +2661,7 @@ BOOST_AUTO_TEST_CASE(script_DatacarrierBytes_tx_unproven_keys)
         CCoinsViewCache coins{&dummy};
         CMutableTransaction tx;
         AddMultisigInputs(tx, coins, 1, 11, 6, /*kind=*/0, /*same_script=*/true);
-        BOOST_CHECK_EQUAL(first(tx, coins), 2U * 33);
+        BOOST_CHECK_EQUAL(first(tx, coins), 2U * 33 + field_floor(tx, coins));
     }
 
     // The boundary, however the inputs share it: five inputs of 3 and one of 1 are 16 and count nothing,
@@ -2657,9 +2671,9 @@ BOOST_AUTO_TEST_CASE(script_DatacarrierBytes_tx_unproven_keys)
         CMutableTransaction tx;
         AddMultisigInputs(tx, coins, 1, 11, 5);
         AddMultisigInputs(tx, coins, 1, 9, 1);
-        BOOST_CHECK_EQUAL(first(tx, coins), 0U);
+        BOOST_CHECK_EQUAL(first(tx, coins), field_floor(tx, coins));
         AddMultisigInputs(tx, coins, 1, 9, 1);
-        BOOST_CHECK_EQUAL(first(tx, coins), 33U);
+        BOOST_CHECK_EQUAL(first(tx, coins), 33U + field_floor(tx, coins));
     }
 
     // The recount counts the keys a signature verified against, and only adds: the last key verified
@@ -2676,11 +2690,12 @@ BOOST_AUTO_TEST_CASE(script_DatacarrierBytes_tx_unproven_keys)
         }
         std::vector<DatacarrierInputCache> cache;
         const size_t static_first{DatacarrierBytes(tx, coins, DataOutputBytes(tx, &coins), /*verified_keys=*/nullptr, &cache).first};
-        BOOST_CHECK_EQUAL(static_first, (100 * (10 - floor_keys) - tx_keys) * 33);
+        BOOST_CHECK_EQUAL(static_first, (100 * (10 - floor_keys) - tx_keys) * 33 + field_floor(tx, coins));
         BOOST_CHECK_EQUAL(DatacarrierBytes(tx, coins, DataOutputBytes(tx, &coins), &last, &cache).first, static_first);
         BOOST_CHECK_EQUAL(DatacarrierBytes(tx, coins, DataOutputBytes(tx, &coins), &last).first, static_first);
-        // With nothing verified the per-script count adds one key an input too (11 past its 10)
-        const size_t none_first{(100 * (11 - floor_keys) - tx_keys) * 33 + 100 * 33};
+        // With nothing verified the per-script count adds one key an input too (11 past its 10); k481's
+        // field budget floors that per-input count, so only the transaction-level term remains on top.
+        const size_t none_first{(100 * (11 - floor_keys) - tx_keys) * 33 + field_floor(tx, coins)};
         BOOST_CHECK_EQUAL(DatacarrierBytes(tx, coins, DataOutputBytes(tx, &coins), &none, &cache).first, none_first);
         BOOST_CHECK_EQUAL(DatacarrierBytes(tx, coins, DataOutputBytes(tx, &coins), &none).first, none_first);
     }
@@ -2702,11 +2717,11 @@ BOOST_AUTO_TEST_CASE(script_DatacarrierBytes_tx_unproven_keys)
         }
         std::vector<DatacarrierInputCache> cache;
         const size_t static_first{DatacarrierBytes(tx, coins, DataOutputBytes(tx, &coins), /*verified_keys=*/nullptr, &cache).first};
-        BOOST_CHECK_EQUAL(static_first, (7 * (10 - floor_keys) - tx_keys) * 33);
+        BOOST_CHECK_EQUAL(static_first, (7 * (10 - floor_keys) - tx_keys) * 33 + field_floor(tx, coins));
         BOOST_CHECK_EQUAL(cache[0].unproven_keys, 10 - floor_keys);
         BOOST_CHECK_EQUAL(DatacarrierBytes(tx, coins, DataOutputBytes(tx, &coins), &last, &cache).first, static_first);
         BOOST_CHECK_EQUAL(DatacarrierBytes(tx, coins, DataOutputBytes(tx, &coins), &last).first, static_first);
-        const size_t none_first{(4 * (10 - floor_keys) + 3 * (11 - floor_keys) - tx_keys) * 33 + 3 * 33};
+        const size_t none_first{(4 * (10 - floor_keys) + 3 * (11 - floor_keys) - tx_keys) * 33 + field_floor(tx, coins)};
         BOOST_CHECK_EQUAL(DatacarrierBytes(tx, coins, DataOutputBytes(tx, &coins), &none, &cache).first, none_first);
         BOOST_CHECK_EQUAL(DatacarrierBytes(tx, coins, DataOutputBytes(tx, &coins), &none).first, none_first);
     }
