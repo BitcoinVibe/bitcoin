@@ -94,9 +94,6 @@ struct ShapeCtx {
         if (last - first != 20) return {};
         return Key(first, last);
     }
-    std::vector<unsigned char> ToPKBytes(const Key& k) const { return k; }
-    std::vector<unsigned char> ToPKHBytes(const Key& k) const { return k; }
-    std::optional<std::string> ToString(const Key& k) const { return HexStr(k); }
     miniscript::MiniscriptContext MsContext() const { return m_ctx; }
 };
 
