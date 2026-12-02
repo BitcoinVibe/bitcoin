@@ -16,6 +16,7 @@
 #include <kernel/mempool_options.h>
 #include <key.h>
 #include <policy/policy.h>
+#include <policy/scriptshape.h>
 #include <policy/settings.h>
 #include <script/script.h>
 #include <script/script_error.h>
@@ -1695,12 +1696,22 @@ BOOST_AUTO_TEST_CASE(bpub_bytes)
         const auto& script{tx.vin[i].scriptWitness.stack.back()};
         coins.AddCoin(tx.vin[i].prevout, Coin{CTxOut{1000, GetScriptForDestination(WitnessV0ScriptHash{CScript(script.begin(), script.end())})}, 1, false}, false);
     }
+    // k481 counts the script-shape field budget as extra weight at weight_per_data_byte 4
+    // (each input's max(script count, scriptshape::FieldBudgetBytes), times 4 - 1), and does so
+    // regardless of -rejectbpub.
+    const auto field_weight{[&](const CMutableTransaction& mtx) {
+        size_t fb{0};
+        for (const CTxIn& txin : mtx.vin) {
+            fb += scriptshape::FieldBudgetBytes(coins.AccessCoin(txin.prevout).out.scriptPubKey, txin);
+        }
+        return int32_t(fb * 3);
+    }};
     BOOST_CHECK_EQUAL(DatacarrierBytes(CTransaction{tx}, coins, DataOutputBytes(CTransaction{tx}, &coins)).second, bytes);
-    BOOST_CHECK_EQUAL(CalculateExtraTxWeight(CTransaction{tx}, coins, 4, DataOutputBytes(CTransaction{tx}, &coins)), int32_t(bytes * 3));
-    // -rejectbpub=0 counts none of it
+    BOOST_CHECK_EQUAL(CalculateExtraTxWeight(CTransaction{tx}, coins, 4, DataOutputBytes(CTransaction{tx}, &coins)), int32_t(bytes * 3) + field_weight(tx));
+    // -rejectbpub=0 counts none of the BPUB data, but the field budget remains
     g_reject_bpub = false;
     BOOST_CHECK_EQUAL(DatacarrierBytes(CTransaction{tx}, coins, DataOutputBytes(CTransaction{tx}, &coins)).second, 0U);
-    BOOST_CHECK_EQUAL(CalculateExtraTxWeight(CTransaction{tx}, coins, 4, DataOutputBytes(CTransaction{tx}, &coins)), 0);
+    BOOST_CHECK_EQUAL(CalculateExtraTxWeight(CTransaction{tx}, coins, 4, DataOutputBytes(CTransaction{tx}, &coins)), field_weight(tx));
     g_reject_bpub = true;
 
     // Other multisig, and other spends, are not BPUB
